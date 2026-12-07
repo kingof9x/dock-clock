@@ -87,6 +87,8 @@ struct App {
     hook: HWINEVENTHOOK,
     /// One per clock. Windows destroys these along with the Dock, so each is checked before use.
     windows: Vec<HWND>,
+    /// The Dock's last known place and visibility, so the log only records changes.
+    last_rect: Option<(i32, i32, i32, i32, bool)>,
 }
 
 thread_local! {
@@ -112,6 +114,9 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn main() {
+    // If the program ever stops because of a bug, leave a note saying where.
+    std::panic::set_hook(Box::new(|info| log(&format!("Stopped unexpectedly: {info}"))));
+
     unsafe {
         let mutex = CreateMutexW(null(), 0, w!("Local\\DockClock.SingleInstance"));
         if mutex.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
@@ -151,6 +156,7 @@ fn main() {
             return;
         }
         CONTROL.store(control, Ordering::Relaxed);
+        log(concat!("Started, version ", env!("CARGO_PKG_VERSION")));
 
         let config_path = config_path();
         let (config, zones) = load_config(&config_path);
@@ -162,6 +168,7 @@ fn main() {
                 dock: null_mut(),
                 hook: null_mut(),
                 windows: Vec::new(),
+                last_rect: None,
             });
         });
 
@@ -204,6 +211,7 @@ fn main() {
             let mut msg: MSG = zeroed();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
+                    log("Exited");
                     return;
                 }
                 DispatchMessageW(&msg);
@@ -215,11 +223,43 @@ fn main() {
 // ---------------------------------------------------------------------------------------------
 // Settings
 
-fn config_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
+/// The folder for the settings file and the log.
+///
+/// Deliberately in the user's home folder, not AppData. Windows gives Store-packaged apps a
+/// private copy of AppData, so Notepad would not find a settings file saved there.
+fn data_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("dock-clock").join("config.toml")
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".dock-clock")
+}
+
+fn config_path() -> PathBuf {
+    data_dir().join("config.toml")
+}
+
+/// Adds a line to `dock-clock.log`. Only called when something notable happens, never on the
+/// minute tick, so the file stays tiny.
+fn log(message: &str) {
+    use std::io::Write;
+    let path = data_dir().join("dock-clock.log");
+    // Start again once the file reaches 64 KB.
+    let fresh = std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!fresh)
+        .truncate(fresh)
+        .open(&path);
+    if let Ok(mut file) = file {
+        let mut now: SYSTEMTIME = unsafe { zeroed() };
+        unsafe { GetLocalTime(&mut now) };
+        let _ = writeln!(
+            file,
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {message}",
+            now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond
+        );
+    }
 }
 
 /// Reads the settings file, creating it with the defaults the first time.
@@ -357,7 +397,7 @@ fn set_starts_with_windows(on: bool) {
 fn refresh(app: &mut App) {
     unsafe {
         let control = CONTROL.load(Ordering::Relaxed);
-        let dock = FindWindowW(DOCK_CLASS, DOCK_TITLE);
+        let dock = find_dock();
 
         if dock != app.dock {
             destroy_windows(app);
@@ -366,7 +406,13 @@ fn refresh(app: &mut App) {
                 app.hook = null_mut();
             }
             app.dock = dock;
+            app.last_rect = None;
             DOCK.store(dock, Ordering::Relaxed);
+            log(if dock.is_null() {
+                "Dock not found; waiting for it"
+            } else {
+                "Dock found"
+            });
             if !dock.is_null() {
                 // Tells us when the Dock moves, resizes, hides or closes, so nothing has to poll.
                 let mut process = 0;
@@ -396,7 +442,17 @@ fn refresh(app: &mut App) {
         let height = rect.bottom - rect.top;
 
         // A Dock on the left or right edge is a tall strip with no room for a wide clock.
-        let usable = IsWindowVisible(dock) != 0 && height > 0 && dock_width > height;
+        let visible = IsWindowVisible(dock) != 0;
+        // Also ignore anything too tall to be the Dock bar, so the clock can never fill the screen.
+        let usable = visible && height > 0 && dock_width > height * 4;
+        let seen = (rect.left, rect.top, rect.right, rect.bottom, visible);
+        if app.last_rect != Some(seen) {
+            app.last_rect = Some(seen);
+            log(&format!(
+                "Dock at {},{} size {dock_width}x{height} visible={visible} usable={usable}",
+                rect.left, rect.top
+            ));
+        }
         if !usable {
             for &window in &app.windows {
                 if IsWindow(window) != 0 {
@@ -411,6 +467,17 @@ fn refresh(app: &mut App) {
         GetSystemTime(&mut now);
         let wait = layout::ms_until_next_minute(now.wSecond.into(), now.wMilliseconds.into());
         SetTimer(control, TIMER_TICK, wait, None);
+    }
+}
+
+/// Finds the Dock's window. For testing, the DOCK_CLOCK_TEST_TITLE environment variable names
+/// a stand-in window to attach to instead.
+fn find_dock() -> HWND {
+    unsafe {
+        match std::env::var("DOCK_CLOCK_TEST_TITLE") {
+            Ok(title) if !title.is_empty() => FindWindowW(null(), wide(&title).as_ptr()),
+            _ => FindWindowW(DOCK_CLASS, DOCK_TITLE),
+        }
     }
 }
 
@@ -964,7 +1031,10 @@ fn show_menu(window: HWND) {
                 );
             }
             MENU_STARTUP => set_starts_with_windows(!startup),
-            MENU_EXIT => PostQuitMessage(0),
+            MENU_EXIT => {
+                log("Exit chosen from the menu");
+                PostQuitMessage(0);
+            }
             _ => {}
         }
     }

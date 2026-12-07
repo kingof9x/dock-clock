@@ -23,7 +23,7 @@ left or right edge, when the Dock is hidden, and when Command Palette isn't runn
 ## Settings
 
 Right-click a clock and choose **Open settings**. The file opens in Notepad; save it and the
-clocks update straight away. It lives at `%APPDATA%\dock-clock\config.toml` and explains each
+clocks update straight away. It lives at `%USERPROFILE%\.dock-clock\config.toml` and explains each
 setting. The main ones:
 
 | Setting | What it does |
