@@ -18,12 +18,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Check for common mistakes
+        run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
-      - name: Build
-        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: ./pack.ps1 -SelfSign
       - uses: actions/upload-artifact@v4
         with:
           name: dock-clock
-          path: target/release/dock-clock.exe
+          path: |
+            out/x64/*.msix
+            out/x64/DockClock.cer
           if-no-files-found: error

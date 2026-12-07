@@ -6,6 +6,12 @@ description = "A large clock that sits on the PowerToys Command Palette Dock"
 license = "MIT"
 publish = false
 
+[dependencies]
+serde_json = "1.0.157"
+windows-collections = "0.101"
+windows-core = "0.101"
+windows-future = "0.101"
+
 [dependencies.windows-sys]
 version = "0.101"
 features = [
@@ -14,7 +20,9 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
